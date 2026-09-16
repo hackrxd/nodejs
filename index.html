@@ -47,6 +47,12 @@
     font-size:clamp(16px,3.4vw,30px);font-weight:900;letter-spacing:.06em;text-align:center;
     text-shadow:0 3px 18px #000,0 0 26px rgba(255,79,163,.7);opacity:0;transition:opacity .25s}
   #fade{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:8;transition:opacity .35s}
+  .touchonly{display:none}
+  @media (pointer:coarse){
+    .touchonly{display:block}
+    #keyHelp{display:none}
+    #game{cursor:default}
+  }
 </style>
 </head>
 <body>
@@ -59,7 +65,7 @@
   <div class="sub">Neon Bay &middot; Leonida Coast</div>
   <div class="legal">Unofficial fan tribute. Hand-written in one HTML file — no engine, no images, no libraries.
     Not affiliated with, endorsed by, or connected to Rockstar Games or Take-Two Interactive.</div>
-  <div class="panel">
+  <div class="panel" id="keyHelp">
     <div class="keys">
       <div><b>W A S D</b> drive / walk</div>
       <div><b>Mouse</b> aim</div>
@@ -73,6 +79,16 @@
       <div><b>H</b> horn</div>
       <div><b>M</b> mute</div>
       <div><b>P / Esc</b> pause</div>
+    </div>
+  </div>
+  <div class="panel touchonly" id="touchHelp">
+    <div class="keys">
+      <div><b>Left half</b> drag to steer / walk</div>
+      <div><b>FIRE</b> shoot (auto-aim)</div>
+      <div><b>F</b> enter / exit car</div>
+      <div><b>HB</b> handbrake</div>
+      <div><b>!</b> stand on a marker for work</div>
+      <div><b>Top right</b> map &amp; pause</div>
     </div>
   </div>
   <button class="btn" id="playBtn">Enter the city</button>
@@ -533,6 +549,7 @@ const Audio2 = {
 
 /* ───────────────────────────── 6. input ────────────────────────────────── */
 const keys = Object.create(null);
+function touchHeld(name) { for (const id in touch.held) if (touch.held[id] === name) return true; return false; }
 const mouse = { x: 0, y: 0, wx: 0, wy: 0, down: false };
 let mapOpen = false;
 
@@ -563,6 +580,83 @@ cvs.addEventListener('mousemove', (e) => {
 cvs.addEventListener('mousedown', (e) => { if (e.button === 0) mouse.down = true; });
 window.addEventListener('mouseup', (e) => { if (e.button === 0) mouse.down = false; });
 window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+/* ── touch: a floating stick on the left, action buttons on the right ── */
+const touch = { on: false, stickId: null, ox: 0, oy: 0, sx: 0, sy: 0, fire: false, held: {} };
+function touchButtons() {
+  const r = clamp(VW * 0.062, 30, 42);
+  return {
+    fire:  { x: VW - r - 26,       y: VH - r - 30,       r: r * 1.12, label: 'FIRE', col: '#ff4fa3' },
+    enter: { x: VW - r * 3.2 - 26, y: VH - r * 1.4 - 44, r: r * 0.82, label: 'F',    col: '#ffd447' },
+    brake: { x: VW - r * 3.4 - 26, y: VH - r - 8,        r: r * 0.82, label: 'HB',   col: '#3ff0ff' },
+    map:   { x: VW - 34,           y: 148,               r: 20,       label: 'MAP',  col: '#e8e2f2' },
+    pause: { x: VW - 34,           y: 196,               r: 20,       label: 'II',   col: '#e8e2f2' }
+  };
+}
+function touchPos(t) { const r = cvs.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; }
+function pressButton(name) {
+  if (name === 'enter') tryEnterExit();
+  else if (name === 'map') mapOpen = !mapOpen;
+  else if (name === 'pause') togglePause();
+  else if (name === 'fire') touch.fire = true;
+}
+function beginTouch(id, p) {
+  const btns = touchButtons();
+  for (const name in btns) {
+    const b = btns[name];
+    if (dist2(p.x, p.y, b.x, b.y) < (b.r + 10) * (b.r + 10)) { touch.held[id] = name; pressButton(name); return; }
+  }
+  if (touch.stickId === null && p.x < VW * 0.55) {
+    touch.stickId = id; touch.ox = p.x; touch.oy = p.y; touch.sx = 0; touch.sy = 0;
+  }
+}
+function moveTouch(id, p) {
+  if (id !== touch.stickId) return;
+  const max = clamp(VW * 0.11, 46, 82);
+  let dx = p.x - touch.ox, dy = p.y - touch.oy;
+  const l = Math.hypot(dx, dy);
+  if (l > max) { dx = (dx / l) * max; dy = (dy / l) * max; }
+  touch.sx = dx / max; touch.sy = dy / max;
+}
+function endTouch(id) {
+  if (id === touch.stickId) { touch.stickId = null; touch.sx = 0; touch.sy = 0; }
+  if (touch.held[id] === 'fire') touch.fire = false;
+  delete touch.held[id];
+}
+cvs.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  if (!touch.on) { touch.on = true; Audio2.init(); }
+  for (const t of e.changedTouches) beginTouch(t.identifier, touchPos(t));
+}, { passive: false });
+cvs.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  for (const t of e.changedTouches) moveTouch(t.identifier, touchPos(t));
+}, { passive: false });
+for (const ev of ['touchend', 'touchcancel']) {
+  cvs.addEventListener(ev, (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) endTouch(t.identifier);
+  }, { passive: false });
+}
+/* with no mouse to point with, lock on to the nearest thing worth shooting */
+function autoAim() {
+  let best = null, bd = 540 * 540, bw = 0;
+  for (const p of peds) {
+    if (p.dead) continue;
+    const d = dist2(player.x, player.y, p.x, p.y);
+    const weight = p.cop ? 3 : p.gang ? 3 : 1;
+    if (d < bd && weight >= bw) { if (d < bd || weight > bw) { bd = d; bw = weight; best = p; } }
+  }
+  if (!best) {
+    for (const v of vehicles) {
+      if (v.dead || v === player.car) continue;
+      const d = dist2(player.x, player.y, v.x, v.y);
+      if (d < bd) { bd = d; best = v; }
+    }
+  }
+  if (best) player.aim = Math.atan2(best.y - player.y, best.x - player.x);
+  else if (player.car) player.aim = player.car.a;
+}
 
 /* ───────────────────────────── 7. game state ───────────────────────────── */
 const RADIO = ['WAVE 103.7 NEON', 'FLASH FM RETRO', 'BAY CRUISE', 'STATIC'];
@@ -1530,27 +1624,31 @@ function updatePlayer(dt) {
   player.flash = Math.max(0, player.flash - dt * 2.4);
   const up = keys['w'] || keys['ArrowUp'], down = keys['s'] || keys['ArrowDown'];
   const left = keys['a'] || keys['ArrowLeft'], right = keys['d'] || keys['ArrowRight'];
+  const handbrake = !!keys[' '] || !!touchHeld('brake');
+  /* analog axes: the stick wins whenever a finger is on it */
+  let ax = (right ? 1 : 0) - (left ? 1 : 0);
+  let ay = (down ? 1 : 0) - (up ? 1 : 0);
+  if (touch.stickId !== null) { ax = touch.sx; ay = touch.sy; }
 
   if (player.car) {
     const v = player.car;
-    v.throttle = (up ? 1 : 0) + (down ? -1 : 0);
-    v.steer = (right ? 1 : 0) + (left ? -1 : 0);
-    v.handbrake = !!keys[' '];
+    v.throttle = clamp(-ay, -1, 1);
+    v.steer = clamp(ax, -1, 1);
+    v.handbrake = handbrake;
     v.brake = 0;
     const fwd = v.vx * Math.cos(v.a) + v.vy * Math.sin(v.a);
-    if (down && fwd > 25) { v.brake = 1; v.throttle = 0; }
-    if (keys[' ']) { v.brake = 0.3; }
+    if (ay > 0.25 && fwd > 25) { v.brake = 1; v.throttle = 0; }
+    if (handbrake) { v.brake = 0.3; }
     player.x = v.x; player.y = v.y; player.a = v.a;
     if (v.dead && v.exploded) { exitCar(true); hurtPlayer(45); }
     G.dist += Math.hypot(v.vx, v.vy) * dt;
   } else {
-    const sprint = keys['Shift'] && player.stamina > 0.02;
-    let ix = (right ? 1 : 0) - (left ? 1 : 0);
-    let iy = (down ? 1 : 0) - (up ? 1 : 0);
+    const sprint = (keys['Shift'] || (touch.stickId !== null && Math.hypot(ax, ay) > 0.88)) && player.stamina > 0.02;
+    let ix = ax, iy = ay;
     const l = Math.hypot(ix, iy);
-    if (l > 0) { ix /= l; iy /= l; }
+    if (l > 1) { ix /= l; iy /= l; }
     const spd = sprint ? 205 : 118;
-    if (sprint && l > 0) player.stamina = Math.max(0, player.stamina - dt * 0.28);
+    if (sprint && l > 0.05) player.stamina = Math.max(0, player.stamina - dt * 0.28);
     else player.stamina = Math.min(1, player.stamina + dt * 0.22);
     player.vx = approach(player.vx, ix * spd, 1500 * dt);
     player.vy = approach(player.vy, iy * spd, 1500 * dt);
@@ -1575,8 +1673,9 @@ function updatePlayer(dt) {
     }
     if (player.y > OCEAN_Y + 40) { player.y = OCEAN_Y + 40; hurtPlayer(12 * dt * 6); if (Math.random() < 0.3) addParticle(player.x + rnd(-10, 10), player.y, rnd(-30, 30), rnd(-60, -10), 0.5, 5, PAL.foam, 'dot'); }
   }
-  player.aim = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
-  if (mouse.down && G.state === 'play') playerShoot();
+  if (touch.on) autoAim();
+  else player.aim = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
+  if ((mouse.down || touch.fire) && G.state === 'play') playerShoot();
 }
 function updateCamera(dt) {
   const v = player.car;
@@ -2304,8 +2403,9 @@ function hudBar(x, y, w, h, frac, col, bg) {
   ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1;
   rrect(ctx, x, y, w, h, h / 2); ctx.stroke();
 }
+function miniR() { return Math.min(96, VH * 0.15, VW * (touch.on ? 0.17 : 0.19)); }
 function drawMinimap() {
-  const r = Math.min(96, VH * 0.15);
+  const r = miniR();
   const cx = 24 + r, cy = VH - 24 - r;
   const MZ = 0.92;
   const px = player.x, py = player.y;
@@ -2374,101 +2474,124 @@ function drawBigMap() {
 function drawHUD() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.textBaseline = 'alphabetic';
-  /* money */
+  const S = clamp(VW / 1000, 0.62, 1);          // one scale keeps the HUD sane on phones
+  const pad = Math.round(22 * S);
+  const bw = Math.round(224 * S), bh = Math.round(18 * S);
+
+  /* top right — cash, stars, clock */
   ctx.textAlign = 'right';
-  ctx.font = 'bold 34px ui-monospace,Consolas,monospace';
-  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillText('$' + G.money.toLocaleString(), VW - 22 + 2, 48 + 2);
-  ctx.fillStyle = '#4dff9e'; ctx.fillText('$' + G.money.toLocaleString(), VW - 22, 48);
-  /* wanted stars */
-  ctx.font = 'bold 26px Verdana';
+  const mf = Math.round(34 * S);
+  ctx.font = 'bold ' + mf + 'px ui-monospace,Consolas,monospace';
+  const cash = '$' + G.money.toLocaleString();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillText(cash, VW - pad + 2, pad + mf * 0.88 + 2);
+  ctx.fillStyle = '#4dff9e'; ctx.fillText(cash, VW - pad, pad + mf * 0.88);
+  const sf = Math.round(26 * S), starY = pad + mf * 0.88 + sf * 1.3;
+  ctx.font = 'bold ' + sf + 'px Verdana,sans-serif';
   for (let i = 0; i < 5; i++) {
     const on = i < G.wanted;
-    const blink = on && G.wanted > 0 && Math.floor(G.time * 3) % 2 === 0 && G.heatCool < 9;
+    const blink = on && Math.floor(G.time * 3) % 2 === 0 && G.heatCool < 9;
     ctx.fillStyle = on ? (blink ? '#ffd447' : '#ff4fa3') : 'rgba(255,255,255,0.13)';
-    ctx.fillText('★', VW - 22 - i * 28, 84);
+    ctx.fillText('\u2605', VW - pad - i * sf * 1.12, starY);
   }
-  /* health + armor */
+  ctx.font = 'bold ' + Math.round(14 * S) + 'px ui-monospace,Consolas,monospace';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  const hrs = Math.floor(G.tod * 24), mins = Math.floor((G.tod * 24 % 1) * 60);
+  ctx.fillText(String(hrs).padStart(2, '0') + ':' + String(mins).padStart(2, '0'), VW - pad, starY + 24 * S);
+
+  /* top left — condition stack */
   ctx.textAlign = 'left';
-  hudBar(22, 22, 220, 18, player.hp / 100, '#ff4d6d');
-  ctx.font = 'bold 13px ui-monospace,Consolas,monospace';
+  const nf = Math.round(13 * S);
+  let y = pad;
+  hudBar(pad, y, bw, bh, player.hp / 100, '#ff4d6d');
+  ctx.font = 'bold ' + nf + 'px ui-monospace,Consolas,monospace';
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.fillText(String(Math.ceil(player.hp)), 250, 36);
+  ctx.fillText(String(Math.ceil(player.hp)), pad + bw + 8, y + bh * 0.78);
+  y += bh + 5 * S;
   if (player.armor > 0) {
-    hudBar(22, 46, 220, 11, player.armor / 100, '#3ff0ff');
+    hudBar(pad, y, bw, Math.round(11 * S), player.armor / 100, '#3ff0ff');
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText(String(Math.ceil(player.armor)), 250, 56);
+    ctx.fillText(String(Math.ceil(player.armor)), pad + bw + 8, y + 10 * S);
+    y += 11 * S + 5 * S;
   }
-  if (!player.car) hudBar(22, player.armor > 0 ? 63 : 48, 140, 7, player.stamina, '#ffd447');
+  if (!player.car) { hudBar(pad, y, Math.round(140 * S), Math.round(7 * S), player.stamina, '#ffd447'); y += 12 * S; }
   /* weapon */
   const w = WEAPONS[curWeapon];
-  const wy = VH - 40;
-  ctx.font = 'bold 20px Verdana'; ctx.fillStyle = '#ffd447';
-  ctx.fillText(w.name, 24 + Math.min(96, VH * 0.15) * 2 + 24, wy - 18);
-  ctx.font = 'bold 15px ui-monospace,Consolas,monospace'; ctx.fillStyle = '#e8e2f2';
-  ctx.fillText(w.ammo === Infinity ? '∞' : String(w.ammo), 24 + Math.min(96, VH * 0.15) * 2 + 24, wy + 4);
-  /* speedo */
+  y += 16 * S;
+  ctx.font = 'bold ' + Math.round(19 * S) + 'px Verdana,sans-serif';
+  ctx.fillStyle = '#ffd447'; ctx.fillText(w.name, pad, y);
+  ctx.font = 'bold ' + Math.round(14 * S) + 'px ui-monospace,Consolas,monospace';
+  ctx.fillStyle = '#e8e2f2';
+  ctx.fillText(w.ammo === Infinity ? '\u221e' : String(w.ammo), pad + ctx.measureText('MMMM').width + 12 * S, y);
+
+  /* vehicle readout: a dial with room for it, a compact line without */
   if (player.car) {
     const v = player.car;
-    const sp = Math.hypot(v.vx, v.vy);
-    const kmh = Math.round(sp * 0.42);
-    const cx = VW - 98, cy = VH - 78, r = 54;
-    ctx.strokeStyle = 'rgba(8,6,16,0.65)'; ctx.lineWidth = 11;
-    ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 0.75, Math.PI * 2.25); ctx.stroke();
-    const frac = clamp(sp / 700, 0, 1);
-    const grad = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
-    grad.addColorStop(0, '#3ff0ff'); grad.addColorStop(1, '#ff4fa3');
-    ctx.strokeStyle = grad; ctx.lineWidth = 7;
-    ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 0.75, Math.PI * 0.75 + frac * Math.PI * 1.5); ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 26px ui-monospace,Consolas,monospace'; ctx.fillStyle = '#fff';
-    ctx.fillText(String(kmh), cx, cy + 6);
-    ctx.font = 'bold 11px Verdana'; ctx.fillStyle = 'rgba(255,255,255,0.6)';
-    ctx.fillText('KM/H', cx, cy + 22);
-    ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.font = 'bold 12px Verdana';
-    ctx.fillText(RADIO[G.radioStation], cx, cy - 26);
-    hudBar(cx - 46, cy + 34, 92, 7, v.hp / v.maxHp, v.hp / v.maxHp > 0.35 ? '#4dff9e' : '#ff4d6d');
+    const kmh = Math.round(Math.hypot(v.vx, v.vy) * 0.42);
+    if (touch.on) {
+      y += 24 * S;
+      ctx.font = 'bold ' + Math.round(22 * S) + 'px ui-monospace,Consolas,monospace';
+      ctx.fillStyle = '#fff'; ctx.fillText(kmh + ' KM/H', pad, y);
+      hudBar(pad, y + 7 * S, Math.round(110 * S), Math.round(7 * S), v.hp / v.maxHp,
+             v.hp / v.maxHp > 0.35 ? '#4dff9e' : '#ff4d6d');
+    } else {
+      const cx = VW - 98, cy = VH - 78, r = 54;
+      ctx.strokeStyle = 'rgba(8,6,16,0.65)'; ctx.lineWidth = 11;
+      ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 0.75, Math.PI * 2.25); ctx.stroke();
+      const frac = clamp(Math.hypot(v.vx, v.vy) / 700, 0, 1);
+      const grad = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
+      grad.addColorStop(0, '#3ff0ff'); grad.addColorStop(1, '#ff4fa3');
+      ctx.strokeStyle = grad; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 0.75, Math.PI * 0.75 + frac * Math.PI * 1.5); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 26px ui-monospace,Consolas,monospace'; ctx.fillStyle = '#fff';
+      ctx.fillText(String(kmh), cx, cy + 6);
+      ctx.font = 'bold 11px Verdana,sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillText('KM/H', cx, cy + 22);
+      ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.font = 'bold 12px Verdana,sans-serif';
+      ctx.fillText(RADIO[G.radioStation], cx, cy - 26);
+      hudBar(cx - 46, cy + 34, 92, 7, v.hp / v.maxHp, v.hp / v.maxHp > 0.35 ? '#4dff9e' : '#ff4d6d');
+    }
   }
+
   /* mission panel */
   if (G.mission) {
     const m = G.mission;
     ctx.textAlign = 'center';
-    ctx.font = 'bold 22px Verdana'; ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillText(m.name, VW / 2 + 2, 40 + 2);
-    ctx.fillStyle = '#ffd447'; ctx.fillText(m.name, VW / 2, 40);
-    ctx.font = 'bold 15px Verdana'; ctx.fillStyle = '#e8e2f2';
-    ctx.fillText(m.text, VW / 2, 64);
+    ctx.font = 'bold ' + Math.round(22 * S) + 'px Verdana,sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillText(m.name, VW / 2 + 2, 40 * S + 2);
+    ctx.fillStyle = '#ffd447'; ctx.fillText(m.name, VW / 2, 40 * S);
+    ctx.font = 'bold ' + Math.round(15 * S) + 'px Verdana,sans-serif';
+    ctx.fillStyle = '#e8e2f2'; ctx.fillText(m.text, VW / 2, 62 * S);
     const t = Math.max(0, m.time);
-    ctx.font = 'bold 20px ui-monospace,Consolas,monospace';
+    ctx.font = 'bold ' + Math.round(20 * S) + 'px ui-monospace,Consolas,monospace';
     ctx.fillStyle = t < 12 ? '#ff4d6d' : '#3ff0ff';
-    ctx.fillText(Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'), VW / 2, 90);
+    ctx.fillText(Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'), VW / 2, 88 * S);
     if (m.target) drawOffscreenArrow(m.target.x, m.target.y, '#3ff0ff');
     if (m.veh && m.veh.marked) drawOffscreenArrow(m.veh.x, m.veh.y, '#ffd447');
   }
+
   /* contextual hint */
   let hint = '';
   for (const m of markers) {
     if (!m.near) continue;
-    if (m.t === 'mission' && !G.mission && !player.car) hint = 'PRESS  E  TO START A JOB';
+    if (m.t === 'mission' && !G.mission && !player.car) hint = touch.on ? 'TAP ! TO START A JOB' : 'PRESS  E  TO START A JOB';
     if (m.t === 'spray' && !player.car) hint = 'DRIVE A CAR IN HERE TO LOSE THE COPS';
   }
   if (!player.car && !hint) {
     for (const v of vehicles) {
       if (v.sink || (v.dead && v.exploded)) continue;
-      if (dist2(player.x, player.y, v.x, v.y) < 82 * 82) { hint = 'PRESS  F  TO GET IN'; break; }
+      if (dist2(player.x, player.y, v.x, v.y) < 82 * 82) { hint = touch.on ? 'TAP  F  TO GET IN' : 'PRESS  F  TO GET IN'; break; }
     }
   }
   if (hint) {
-    ctx.textAlign = 'center'; ctx.font = 'bold 15px Verdana';
-    ctx.fillStyle = 'rgba(8,6,16,0.6)';
+    const hy = touch.on ? VH * 0.62 : VH - 92;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold ' + Math.round(15 * S) + 'px Verdana,sans-serif';
     const tw = ctx.measureText(hint).width;
-    rrect(ctx, VW / 2 - tw / 2 - 14, VH - 112, tw + 28, 30, 15); ctx.fill();
-    ctx.fillStyle = '#ffd447'; ctx.fillText(hint, VW / 2, VH - 92);
+    ctx.fillStyle = 'rgba(8,6,16,0.6)';
+    rrect(ctx, VW / 2 - tw / 2 - 14, hy - 20, tw + 28, 30, 15); ctx.fill();
+    ctx.fillStyle = '#ffd447'; ctx.fillText(hint, VW / 2, hy);
   }
-  /* clock */
-  ctx.textAlign = 'right'; ctx.font = 'bold 14px ui-monospace,Consolas,monospace';
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  const hrs = Math.floor(G.tod * 24), mins = Math.floor((G.tod * 24 % 1) * 60);
-  ctx.fillText(String(hrs).padStart(2, '0') + ':' + String(mins).padStart(2, '0'), VW - 22, 112);
 }
 function drawOffscreenArrow(wx, wy, col) {
   const z = cam.zoom;
@@ -2486,8 +2609,32 @@ function drawOffscreenArrow(wx, wy, col) {
 }
 
 /* ───────────────────────────── 25. compose the frame ───────────────────── */
+function drawTouchUI() {
+  if (!touch.on || G.state !== 'play' || mapOpen) return;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (touch.stickId !== null) {
+    const max = clamp(VW * 0.11, 46, 82);
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(touch.ox, touch.oy, max, 0, TAU); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,79,163,0.55)';
+    ctx.beginPath(); ctx.arc(touch.ox + touch.sx * max, touch.oy + touch.sy * max, max * 0.42, 0, TAU); ctx.fill();
+  }
+  const btns = touchButtons();
+  for (const name in btns) {
+    const b = btns[name], held = touchHeld(name);
+    ctx.fillStyle = held ? 'rgba(255,255,255,0.28)' : 'rgba(10,8,20,0.45)';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = b.col; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.85;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = b.col;
+    ctx.font = 'bold ' + Math.round(b.r * 0.52) + 'px Verdana,sans-serif';
+    ctx.fillText(b.label, b.x, b.y + 1);
+  }
+  ctx.textBaseline = 'alphabetic';
+}
 function drawReticle() {
-  if (mapOpen || G.state !== 'play') return;
+  if (touch.on || mapOpen || G.state !== 'play') return;
   const x = mouse.x, y = mouse.y;
   ctx.strokeStyle = 'rgba(255,79,163,0.9)'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(x, y, 9, 0, TAU); ctx.stroke();
@@ -2524,6 +2671,7 @@ function render() {
   drawMinimap();
   drawHUD();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawTouchUI();
   drawReticle();
   if (player.dead) {
     ctx.textAlign = 'center';

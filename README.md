@@ -13,6 +13,8 @@ Open `index.html` in any modern browser. That's it.
 
 ## Controls
 
+Desktop:
+
 | Key | Action |
 | --- | --- |
 | `W A S D` / arrows | drive / walk |
@@ -26,6 +28,10 @@ Open `index.html` in any modern browser. That's it.
 | `Tab` | city map |
 | `H` | horn &nbsp;·&nbsp; `R` radio &nbsp;·&nbsp; `M` mute |
 | `P` / `Esc` | pause |
+
+Touch (controls appear on first tap):
+drag anywhere on the left half to steer or walk · **FIRE** shoots with auto-aim ·
+**F** enters/exits a car · **HB** is the handbrake · map and pause sit top-right.
 
 ## What's in it
 
@@ -54,7 +60,10 @@ Open `index.html` in any modern browser. That's it.
   wheel speed, sirens, gunshots, explosions, horns, and a small synthwave sequencer
   for the car radio.
 - **HUD** — health/armour/stamina, cash, wanted stars, live minimap, full city map,
-  speedometer and vehicle condition.
+  speedometer and vehicle condition, laid out on one scale factor so it stays
+  readable from a 390px phone to a widescreen monitor.
+- **Touch support** — a floating thumbstick and action buttons appear on first
+  touch, with auto-aim standing in for the mouse.
 
 ## Layout
 
